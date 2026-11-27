@@ -103,6 +103,7 @@ td:last-child{text-align:right;overflow-wrap:anywhere}
 <h2>History</h2>
 <table class="hist"><thead><tr><th>When</th><th>Down</th><th>Up</th><th>Ping</th><th>Type</th></tr></thead><tbody id="hist"></tbody></table>
 <button class="link" id="clear">Clear history</button>
+<p class="note" id="ver"></p>
 </main>
 
 <script>
@@ -114,7 +115,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const now = () => performance.now();
 const med = a => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m-1] + s[m]) / 2) : NaN; };
 const f1 = v => v == null || isNaN(v) ? "–" : v >= 100 ? Math.round(v).toString() : v.toFixed(1);
-let info = {}, upErr = "";
+let info = {}, upErr = "", upDone = 0, upTried = 0;
+const VERSION = "v4";
 
 // ---- gauge: log-ish scale 0..1000 Mbps
 const marks = [0, 5, 10, 25, 50, 100, 250, 500, 1000];
@@ -166,10 +168,10 @@ async function loadPhase(kind, secs, color) {
     let size = 256e3, fails = 0;
     while (!stop) {
       const c = new AbortController(); ctrls.push(c);
-      const body = new Uint8Array(size); const t = now();
+      const body = new Uint8Array(size); const t = now(); upTried++;
       try {
         await fetch(`${BASE}/__up?r=${Math.random()}`, { method: "POST", body, mode: "no-cors", signal: c.signal, cache: "no-store" });
-        if (!stop) bytes += size;
+        if (!stop) { bytes += size; upDone++; }
         fails = 0;
         const dt = now() - t; // aim for ~0.5-1.5 s per request
         size = Math.min(8e6, Math.max(64e3, Math.round(size * (dt < 400 ? 2 : dt > 1500 ? 0.5 : 1))));
@@ -361,10 +363,10 @@ async function run() {
     const D = await loadPhase("down", secs, "var(--teal)");
     $("sDl").textContent = f1(D.mbps);
 
-    status("Testing upload…"); upErr = "";
+    status("Testing upload…"); upErr = ""; upDone = 0; upTried = 0;
     const U = await loadPhase("up", secs, "var(--claret)");
     $("sUl").textContent = U.mbps == null ? "failed" : f1(U.mbps);
-    if (U.mbps == null) $("verdict").textContent = `Upload couldn't complete${upErr ? ": " + upErr : ""}.`;
+    if (U.mbps == null) $("verdict").textContent = `Upload couldn't complete (${VERSION}: ${upDone} of ${upTried} chunks finished${upErr ? "; error: " + upErr : ""}).`;
 
     const worst = Math.max(D.loaded || 0, U.loaded || 0, L.med);
     $("sLoad").textContent = f1(worst);
@@ -382,6 +384,7 @@ async function run() {
 }
 $("go").addEventListener("click", run);
 $("clear").addEventListener("click", () => { save([]); drawHist(); });
+$("ver").textContent = `Page version ${VERSION}`;
 devInfo(); drawHist(); connInfo();
 }
 </script>
