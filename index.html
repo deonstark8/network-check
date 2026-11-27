@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network Check</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a newspaper graphics desk reporting on your line, plain and exact.
+   IDEA: an analog panel meter on a test bench.
+   PICTURE: one big semicircle gauge with the live reading.
+   COLOUR and TYPE: pink ground, ink, teal for download, claret for upload; Libre Franklin.
+   LAYOUT: gauge first, start button, results, then network facts and history. */
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--card:light-dark(#fff1ec,#271d19);
+--ink:light-dark(#1a1817,#f3e7e2);--mute:light-dark(#6b5d58,#b3a39d);--line:light-dark(#e9c5bb,#3d2e28);
+--teal:light-dark(#0d7680,#4fb8c1);--claret:light-dark(#990f3d,#e0567f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+main{max-width:720px;margin:0 auto;padding:max(20px,env(safe-area-inset-top)) 16px 48px}
+h1{font-size:32px;line-height:1.05;font-weight:800;margin:8px 0 4px}
+.sub{color:var(--mute);margin:0 0 12px;font-size:15px}
+.gauge{position:relative;aspect-ratio:2/1.15;max-width:520px;margin:0 auto}
+.gauge svg{width:100%;height:100%;display:block}
+.read{position:absolute;left:0;right:0;bottom:4%;text-align:center}
+.read b{display:block;font-size:clamp(44px,14vw,72px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.read span{color:var(--mute);font-size:15px}
+button{font:600 17px/1 inherit;font-family:inherit;min-height:52px;width:100%;border:0;border-radius:10px;
+background:var(--ink);color:var(--bg);cursor:pointer;margin:12px 0 4px}
+button:disabled{opacity:.5}button:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.opts{display:flex;gap:16px;justify-content:center;color:var(--mute);font-size:14px;flex-wrap:wrap}
+.opts label{display:flex;gap:6px;align-items:center;min-height:44px}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:18px 0}
+.stat{background:var(--card);border-radius:10px;padding:12px 14px}
+.stat small{color:var(--mute);font-size:13px;display:block}
+.stat b{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat i{font-style:normal;font-size:14px;color:var(--mute)}
+.dl b{color:var(--teal)}.ul b{color:var(--claret)}
+.verdict{font-weight:600;margin:0 0 8px}
+h2{font-size:20px;margin:28px 0 6px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+td{padding:9px 0;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{color:var(--mute);width:42%;padding-right:10px}
+td:last-child{text-align:right;overflow-wrap:anywhere}
+.note{color:var(--mute);font-size:13px;margin-top:8px}
+.hist td{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hist td:first-child{text-align:left;width:auto}
+.hist th{font-size:13px;color:var(--mute);font-weight:600;text-align:right;padding:4px 0}
+.hist th:first-child{text-align:left}
+.link{background:none;color:var(--mute);min-height:44px;width:auto;font-size:14px;text-decoration:underline;margin:4px 0}
+.err{color:var(--claret)}
+@media(prefers-reduced-motion:reduce){#needle{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Network check</h1>
+<p class="sub" id="status">Tests speed against Cloudflare and shows what your browser can see about this network.</p>
+
+<div class="gauge">
+  <svg viewBox="0 0 400 230" aria-hidden="true">
+    <path d="M40 200 A160 160 0 0 1 360 200" fill="none" stroke="var(--line)" stroke-width="22" stroke-linecap="round"/>
+    <path id="arc" d="M40 200 A160 160 0 0 1 360 200" fill="none" stroke="var(--teal)" stroke-width="22"
+      stroke-linecap="round" pathLength="100" stroke-dasharray="0 100"/>
+    <g id="ticks"></g>
+    <g id="needle" style="transform-origin:200px 200px;transform:rotate(-90deg);transition:transform .25s ease-out">
+      <line x1="200" y1="200" x2="200" y2="62" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="200" cy="200" r="9" fill="var(--ink)"/>
+    </g>
+  </svg>
+  <div class="read"><b id="big">–</b><span id="unit">Mbps</span></div>
+</div>
+
+<button id="go">Start test</button>
+<div class="opts">
+  <label><input type="radio" name="len" value="5"> Quick</label>
+  <label><input type="radio" name="len" value="10" checked> Standard</label>
+  <label><input type="radio" name="len" value="20"> Long</label>
+</div>
+
+<div class="stats">
+  <div class="stat dl"><small>Download</small><b id="sDl">–</b> <i>Mbps</i></div>
+  <div class="stat ul"><small>Upload</small><b id="sUl">–</b> <i>Mbps</i></div>
+  <div class="stat"><small>Latency (idle)</small><b id="sLat">–</b> <i>ms</i></div>
+  <div class="stat"><small>Jitter</small><b id="sJit">–</b> <i>ms</i></div>
+  <div class="stat"><small>Latency under load</small><b id="sLoad">–</b> <i>ms</i></div>
+  <div class="stat"><small>Bufferbloat grade</small><b id="sGrade">–</b></div>
+</div>
+<p class="verdict" id="verdict"></p>
+
+<h2>Your connection</h2>
+<table id="conn"><tbody><tr><td>Loading…</td><td></td></tr></tbody></table>
+
+<h2>This device and link</h2>
+<table id="dev"><tbody></tbody></table>
+<p class="note">Browsers don't share your Wi-Fi name, signal, router or local IP. For those, run netcheck.py on a computer.</p>
+
+<h2>History</h2>
+<table class="hist"><thead><tr><th>When</th><th>Down</th><th>Up</th><th>Ping</th><th>Type</th></tr></thead><tbody id="hist"></tbody></table>
+<button class="link" id="clear">Clear history</button>
+</main>
+
+<script>
+{
+const BASE = "https://speed.cloudflare.com";
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const now = () => performance.now();
+const med = a => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m-1] + s[m]) / 2) : NaN; };
+const f1 = v => v == null || isNaN(v) ? "–" : v >= 100 ? Math.round(v).toString() : v.toFixed(1);
+let info = {};
+
+// ---- gauge: log-ish scale 0..1000 Mbps
+const marks = [0, 5, 10, 25, 50, 100, 250, 500, 1000];
+const frac = v => { v = Math.max(0, v); if (v >= 1000) return 1;
+  for (let i = 1; i < marks.length; i++) if (v <= marks[i]) return (i - 1 + (v - marks[i-1]) / (marks[i] - marks[i-1])) / (marks.length - 1); return 1; };
+$("ticks").innerHTML = marks.map((m, i) => {
+  const a = Math.PI * (1 - i / (marks.length - 1)), x = 200 + 128 * Math.cos(a), y = 200 - 128 * Math.sin(a);
+  return `<text x="${x.toFixed(1)}" y="${(y + 5).toFixed(1)}" text-anchor="middle" font-size="13" fill="var(--mute)" font-family="Libre Franklin,sans-serif">${m}</text>`;
+}).join("");
+function gauge(v, color, unit = "Mbps") {
+  const p = frac(v) * 100;
+  $("arc").setAttribute("stroke-dasharray", `${p} 100`);
+  $("arc").setAttribute("stroke", color);
+  $("needle").style.transform = `rotate(${-90 + p * 1.8}deg)`;
+  $("big").textContent = f1(v); $("unit").textContent = unit;
+}
+const status = t => $("status").textContent = t;
+
+// ---- measurements
+async function ping() {
+  const t = now();
+  const r = await fetch(`${BASE}/__down?bytes=0&r=${Math.random()}`, { cache: "no-store" });
+  await r.arrayBuffer();
+  return now() - t;
+}
+async function latency(n = 20) {
+  await ping(); await ping(); // warm the connection
+  const s = [];
+  for (let i = 0; i < n; i++) s.push(await ping());
+  let j = 0; for (let i = 1; i < s.length; i++) j += Math.abs(s[i] - s[i-1]);
+  return { med: med(s), jit: j / (s.length - 1), min: Math.min(...s) };
+}
+async function loadPhase(kind, secs, color) {
+  let bytes = 0, stop = false, baseB = null, baseT = null;
+  const ctrls = [], loaded = [];
+  const down = async () => {
+    while (!stop) {
+      const c = new AbortController(); ctrls.push(c);
+      try {
+        const r = await fetch(`${BASE}/__down?bytes=50000000&r=${Math.random()}`, { cache: "no-store", signal: c.signal });
+        const rd = r.body.getReader();
+        while (!stop) { const { done, value } = await rd.read(); if (done) break; bytes += value.length; }
+        c.abort();
+      } catch (e) { if (!stop) await sleep(200); }
+    }
+  };
+  const up = async () => {
+    let size = 1e6;
+    while (!stop) {
+      const c = new AbortController(); ctrls.push(c);
+      const body = new Uint8Array(size); const t = now();
+      try {
+        await fetch(`${BASE}/__up?r=${Math.random()}`, { method: "POST", body, signal: c.signal, cache: "no-store" });
+        if (!stop) bytes += size;
+        const dt = now() - t; // aim for ~0.75 s per request
+        size = Math.min(32e6, Math.max(2.5e5, Math.round(size * (dt < 400 ? 2 : dt > 1500 ? 0.5 : 1))));
+      } catch (e) { if (!stop) await sleep(200); }
+    }
+  };
+  const workers = Array.from({ length: 4 }, kind === "down" ? down : up);
+  const start = now(), warm = Math.min(2000, secs * 200);
+  while (now() - start < secs * 1000) {
+    await sleep(250);
+    const t = now();
+    if (baseT === null && t - start >= warm) { baseB = bytes; baseT = t; }
+    if (baseT !== null && t > baseT) gauge((bytes - baseB) * 8 / ((t - baseT) / 1000) / 1e6, color);
+    if (loaded.length < 40) ping().then(v => loaded.push(v)).catch(() => {});
+  }
+  const endB = bytes, endT = now();
+  stop = true; ctrls.forEach(c => c.abort());
+  await Promise.allSettled(workers);
+  const mbps = baseT && endB > baseB ? (endB - baseB) * 8 / ((endT - baseT) / 1000) / 1e6 : null;
+  return { mbps, loaded: med(loaded) };
+}
+
+// ---- network info
+async function getJSON(url) { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw 0; return r.json(); }
+async function connInfo() {
+  let d = {};
+  try {
+    const m = await getJSON(`${BASE}/meta`);
+    d = { ip: m.clientIp, isp: m.asOrganization, asn: m.asn, city: m.city, region: m.region, country: m.country, colo: m.colo };
+  } catch {
+    try {
+      const m = await getJSON("https://ipapi.co/json/");
+      d = { ip: m.ip, isp: m.org, asn: (m.asn || "").replace(/^AS/, ""), city: m.city, region: m.region, country: m.country_name };
+    } catch {}
+  }
+  // IPv6 reachability: an IPv6-only address; any opaque response means it worked
+  d.ipv6 = await Promise.race([
+    fetch("https://[2606:4700:4700::1111]/cdn-cgi/trace", { mode: "no-cors", cache: "no-store" }).then(() => true, () => false),
+    sleep(4000).then(() => false)]);
+  d.ipKind = d.ip ? (d.ip.includes(":") ? "IPv6" : "IPv4") : null;
+  info = d;
+  const loc = [d.city, d.region, d.country].filter(Boolean).join(", ");
+  rows("conn", [
+    ["Public IP", d.ip && `${d.ip} (${d.ipKind})`],
+    ["ISP", d.isp && (d.asn ? `${d.isp} · AS${d.asn}` : d.isp)],
+    ["Approx. location", loc],
+    ["Test server", d.colo && `Cloudflare ${d.colo}`],
+    ["IPv6 works", d.ipv6 ? "Yes" : "No"],
+  ], "Couldn't reach the lookup service.");
+}
+function devInfo() {
+  const c = navigator.connection || {};
+  const ua = navigator.userAgent;
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : "Other";
+  rows("dev", [
+    ["Connection type", c.type ? c.type.replace(/^\w/, s => s.toUpperCase()) : null],
+    ["Browser estimate", c.effectiveType ? `${c.effectiveType.toUpperCase()}, ~${c.downlink} Mbps, ~${c.rtt} ms` : null],
+    ["Data saver", c.saveData != null ? (c.saveData ? "On" : "Off") : null],
+    ["Device", `${os}, ${screen.width}×${screen.height} @${devicePixelRatio}x`],
+    ["Time zone", Intl.DateTimeFormat().resolvedOptions().timeZone],
+    ["Online", navigator.onLine ? "Yes" : "No"],
+  ]);
+  if (c.addEventListener) c.addEventListener("change", devInfo);
+}
+function rows(id, list, empty) {
+  const r = list.filter(x => x[1]);
+  $(id).querySelector("tbody").innerHTML = r.length
+    ? r.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")
+    : `<tr><td colspan="2" class="err">${esc(empty || "Not available")}</td></tr>`;
+}
+
+// ---- history
+const KEY = "netcheck-history";
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+const save = h => { try { localStorage.setItem(KEY, JSON.stringify(h.slice(0, 30))); } catch {} };
+function drawHist() {
+  const h = load();
+  $("hist").innerHTML = h.length ? h.map(r => `<tr><td>${esc(new Date(r.t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</td>
+    <td>${esc(f1(r.dl))}</td><td>${esc(f1(r.ul))}</td><td>${esc(f1(r.lat))}</td><td>${esc(r.type || "–")}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="note">No tests yet. Results are kept on this device.</td></tr>`;
+}
+
+// ---- run
+function grade(added) { return added < 5 ? "A+" : added < 30 ? "A" : added < 60 ? "B" : added < 200 ? "C" : added < 400 ? "D" : "F"; }
+function verdict(dl, ul, lat) {
+  const u = [];
+  if (dl >= 25 && lat < 100) u.push("4K streaming");
+  if (dl >= 10 && ul >= 3 && lat < 150) u.push("HD video calls");
+  if (lat < 50) u.push("online gaming");
+  if (ul >= 20) u.push("big uploads");
+  return "Good for " + (u.length ? u.join(", ") : "browsing and email") + ".";
+}
+async function diagnose(e) {
+  const where = location.protocol === "file:" || location.origin === "null" || location.protocol === "content:";
+  if (where) return "This page is open as a file. It has to be opened from a web link (hosted page) to reach Cloudflare.";
+  let reachable = false;
+  try { await fetch(`${BASE}/__down?bytes=0&r=${Math.random()}`, { mode: "no-cors", cache: "no-store" }); reachable = true; } catch {}
+  if (!navigator.onLine) return "Your phone reports it's offline.";
+  if (reachable) return `Cloudflare is reachable, but it refused requests from this site (${location.host}). Error: ${e && e.message || e}`;
+  return `Couldn't connect to speed.cloudflare.com at all. A content blocker, VPN or network filter may be blocking it. Error: ${e && e.message || e}`;
+}
+async function run() {
+  const secs = +document.querySelector("input[name=len]:checked").value;
+  $("go").disabled = true; $("verdict").textContent = "";
+  ["sDl", "sUl", "sLat", "sJit", "sLoad", "sGrade"].forEach(i => $(i).textContent = "–");
+  try {
+    status("Measuring latency…"); gauge(0, "var(--ink)", "ms");
+    const L = await latency();
+    $("sLat").textContent = f1(L.med); $("sJit").textContent = f1(L.jit);
+    $("big").textContent = f1(L.med);
+
+    status("Testing download…");
+    const D = await loadPhase("down", secs, "var(--teal)");
+    $("sDl").textContent = f1(D.mbps);
+
+    status("Testing upload…");
+    const U = await loadPhase("up", secs, "var(--claret)");
+    $("sUl").textContent = f1(U.mbps);
+
+    const worst = Math.max(D.loaded || 0, U.loaded || 0, L.med);
+    $("sLoad").textContent = f1(worst);
+    $("sGrade").textContent = grade(worst - L.med);
+    gauge(D.mbps || 0, "var(--teal)");
+    if (D.mbps == null) throw new Error("no data");
+    $("verdict").textContent = verdict(D.mbps, U.mbps || 0, L.med);
+    status(`Done. Tested against ${info.colo ? "Cloudflare " + info.colo : "Cloudflare"}.`);
+    const h = load(); h.unshift({ t: Date.now(), dl: D.mbps, ul: U.mbps, lat: L.med, type: (navigator.connection || {}).type || "" });
+    save(h); drawHist();
+  } catch (e) {
+    status(await diagnose(e));
+  }
+  $("go").disabled = false; $("go").textContent = "Run again";
+}
+$("go").addEventListener("click", run);
+$("clear").addEventListener("click", () => { save([]); drawHist(); });
+devInfo(); drawHist(); connInfo();
+}
+</script>
+</body>
+</html>
