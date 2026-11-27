@@ -92,6 +92,10 @@ td:last-child{text-align:right;overflow-wrap:anywhere}
 <h2>Your connection</h2>
 <table id="conn"><tbody><tr><td>Loading…</td><td></td></tr></tbody></table>
 
+<h2>VPN check</h2>
+<table id="vpn"><tbody></tbody></table>
+<p class="note">Based on clues like who owns your IP address, time zone, WebRTC and Cloudflare WARP status. Some VPNs can't be detected this way.</p>
+
 <h2>This device and link</h2>
 <table id="dev"><tbody></tbody></table>
 <p class="note">Browsers don't share your Wi-Fi name, signal, router or local IP. For those, run netcheck.py on a computer.</p>
@@ -205,6 +209,7 @@ async function connInfo() {
     sleep(4000).then(() => false)]);
   d.ipKind = d.ip ? (d.ip.includes(":") ? "IPv6" : "IPv4") : null;
   info = d;
+  vpnCheck(d);
   const loc = [d.city, d.region, d.country].filter(Boolean).join(", ");
   rows("conn", [
     ["Public IP", d.ip && `${d.ip} (${d.ipKind})`],
@@ -214,6 +219,75 @@ async function connInfo() {
     ["IPv6 works", d.ipv6 ? "Yes" : "No"],
   ], "Couldn't reach the lookup service.");
 }
+// ---- VPN check: browsers can't see a VPN directly, so combine several signals
+const VPN_NAMES = [["nordvpn","NordVPN"],["packethub","NordVPN (PacketHub)"],["express","ExpressVPN"],["surfshark","Surfshark"],
+  ["proton","Proton VPN"],["mullvad","Mullvad"],["31173 services","Mullvad (31173)"],["private internet access","Private Internet Access"],
+  ["cyberghost","CyberGhost"],["ipvanish","IPVanish"],["windscribe","Windscribe"],["tunnelbear","TunnelBear"],["hotspot shield","Hotspot Shield"],
+  ["pango","Hotspot Shield (Pango)"],["private relay","iCloud Private Relay"],["vpn","VPN service"]];
+const HOSTING = ["m247","datacamp","cdn77","leaseweb","ovh","hetzner","digitalocean","linode","akamai","amazon","aws","google cloud",
+  "microsoft","azure","vultr","choopa","constant company","zenlayer","quadranet","psychz","contabo","clouvider","g-core","gcore","xtom",
+  "tefincom","ip volume","hostroyale","performive","oracle","alibaba","tencent","hostinger","colocrossing","cogent"];
+async function webrtcIPs() {
+  if (!window.RTCPeerConnection) return null;
+  const ips = new Set();
+  try {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun.cloudflare.com:3478" }] });
+    pc.createDataChannel("x");
+    pc.onicecandidate = e => { const c = e.candidate && e.candidate.candidate; if (c && / typ srflx/.test(c)) ips.add(c.split(" ")[4]); };
+    await pc.setLocalDescription(await pc.createOffer());
+    await sleep(3000); pc.close();
+  } catch { return null; }
+  return [...ips];
+}
+async function trace() {
+  for (const u of [`${BASE}/cdn-cgi/trace`, "https://1.1.1.1/cdn-cgi/trace"]) {
+    try { const t = await (await fetch(u, { cache: "no-store" })).text();
+      return Object.fromEntries(t.trim().split("\n").map(l => l.split("="))); } catch {}
+  }
+  return null;
+}
+async function vpnCheck(d) {
+  rows("vpn", [["Status", "Checking…"]]);
+  const [geo, tr, mv, rtc] = await Promise.all([
+    getJSON("https://ipapi.co/json/").catch(() => getJSON("https://ipwho.is/").then(j => ({ timezone: j.timezone && j.timezone.id })).catch(() => null)),
+    trace(), getJSON("https://am.i.mullvad.net/json").catch(() => null), webrtcIPs()]);
+  const org = (d.isp || (geo && geo.org) || "").toLowerCase();
+  const strong = [], weak = [];
+  let provider = null;
+  for (const [k, name] of VPN_NAMES) if (org.includes(k)) { provider = name; break; }
+  if (provider) strong.push(`ISP is ${provider}`);
+  if (+d.asn === 13335) { provider = provider || "Cloudflare WARP or iCloud Private Relay"; strong.push("IP belongs to Cloudflare, not a home ISP"); }
+  if (+d.asn === 36183) { provider = "iCloud Private Relay"; strong.push("IP belongs to Apple's Private Relay network"); }
+  const warp = tr && tr.warp;
+  if (warp && warp !== "off") { provider = "Cloudflare WARP"; strong.push(`Cloudflare reports WARP ${warp}`); }
+  if (mv && mv.mullvad_exit_ip) { provider = `Mullvad${mv.mullvad_exit_ip_hostname ? " (" + mv.mullvad_exit_ip_hostname + ")" : ""}`; strong.push("Mullvad confirms this is its exit server"); }
+  if (!provider && HOSTING.some(h => org.includes(h))) { provider = `Data center: ${d.isp}`; weak.push("IP belongs to a hosting company, which VPNs and proxies use"); }
+  const tzB = Intl.DateTimeFormat().resolvedOptions().timeZone, tzI = geo && geo.timezone;
+  const tzOff = z => { try { const p = new Intl.DateTimeFormat("en-US", { timeZone: z, timeZoneName: "longOffset" }).formatToParts(new Date()); return p.find(x => x.type === "timeZoneName").value; } catch { return z; } };
+  const tzMatch = !tzI || tzOff(tzI) === tzOff(tzB);
+  if (!tzMatch) weak.push("Your phone's time zone doesn't match where your IP appears to be");
+  let rtcNote = null;
+  if (rtc && rtc.length && d.ip) {
+    const other = rtc.filter(ip => ip !== d.ip);
+    if (other.length) { strong.push("A second public IP showed up over WebRTC"); rtcNote = `Different: ${other.join(", ")} (possible VPN leak or split tunnel)`; }
+    else rtcNote = "Same as public IP";
+  } else if (rtc && !rtc.length) rtcNote = "None exposed";
+  const status = strong.length ? "VPN or proxy detected" : weak.length ? "Possibly using a VPN or proxy" : "No signs of a VPN";
+  vpnState = strong.length ? "VPN" : weak.length ? "VPN?" : "";
+  rows("vpn", [
+    ["Status", status],
+    ["Provider", provider],
+    ["Exit location", strong.length || weak.length ? [d.city, d.country].filter(Boolean).join(", ") : null],
+    ["Why", [...strong, ...weak].join("; ")],
+    ["Time zone", tzI ? `Phone ${tzB} · IP ${tzI}${tzMatch ? " (match)" : " (mismatch)"}` : null],
+    ["WebRTC IP", rtcNote],
+    ["Cloudflare WARP", warp ? (warp === "off" ? "Off" : `On (${warp})`) : null],
+    ["Mullvad exit", mv ? (mv.mullvad_exit_ip ? "Yes" : "No") : null],
+    ["IP blocklisted", mv && mv.blacklisted ? (mv.blacklisted.blacklisted ? "Yes, on some blocklists" : "No") : null],
+  ]);
+  $("vpn").querySelector("td:last-child").style.fontWeight = 600;
+}
+let vpnState = "";
 function devInfo() {
   const c = navigator.connection || {};
   const ua = navigator.userAgent;
@@ -290,7 +364,7 @@ async function run() {
     if (D.mbps == null) throw new Error("no data");
     $("verdict").textContent = verdict(D.mbps, U.mbps || 0, L.med);
     status(`Done. Tested against ${info.colo ? "Cloudflare " + info.colo : "Cloudflare"}.`);
-    const h = load(); h.unshift({ t: Date.now(), dl: D.mbps, ul: U.mbps, lat: L.med, type: (navigator.connection || {}).type || "" });
+    const h = load(); h.unshift({ t: Date.now(), dl: D.mbps, ul: U.mbps, lat: L.med, type: [(navigator.connection || {}).type, vpnState].filter(Boolean).join(" · ") });
     save(h); drawHist();
   } catch (e) {
     status(await diagnose(e));

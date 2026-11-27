@@ -6,6 +6,7 @@ A phone-friendly internet speed test that also shows details about the network y
 
 - Download and upload speed, latency, jitter, latency under load and a bufferbloat grade
 - Public IP, ISP, approximate location, Cloudflare test server and IPv6 support
+- VPN check: detects VPNs, iCloud Private Relay, Cloudflare WARP and WebRTC leaks where possible
 - Test history saved on your device
 
 Tests run against Cloudflare's speed-test servers (speed.cloudflare.com).
