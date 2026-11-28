@@ -186,7 +186,7 @@ nav a[aria-current=page]{color:var(--ink)}nav a[aria-current=page] svg{color:var
 
 <script>
 {
-const VERSION = "v5";
+const VERSION = "v6";
 const BASE = "https://speed.cloudflare.com";
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -194,7 +194,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const now = () => performance.now();
 const med = a => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m-1] + s[m]) / 2) : NaN; };
 const f1 = v => v == null || isNaN(v) ? "–" : v >= 100 ? Math.round(v).toString() : v.toFixed(1);
-let info = {}, vpnState = "", upErr = "", upDone = 0, upTried = 0, secs = 10, running = false;
+let info = {}, vpnState = "", upErr = "", upMode = "", upDone = 0, upTried = 0, secs = 10, running = false;
 
 // ---------- navigation (hash: #results, #network)
 function route() {
@@ -266,8 +266,38 @@ async function loadPhase(kind, secs, color, onRate) {
       } catch (e) { if (!stop) await sleep(200); }
     }
   };
+  // Upload, method 1: XHR upload progress. Counts bytes as they leave the device and moves on as soon as
+  // the body is sent, so it works even if the server is slow to reply (or never replies).
+  const upXHR = () => new Promise(done => {
+    const size = 4e6;
+    const send = () => {
+      if (stop) return done(true);
+      const x = new XMLHttpRequest(); xhrs.push(x); upTried++;
+      let last = 0, moved = false, next = false;
+      const go = () => { if (next) return; next = true; if (!stop) { upDone++; setTimeout(() => x.abort(), 2000); send(); } };
+      x.upload.onprogress = e => { if (!stop && e.loaded > last) { bytes += e.loaded - last; last = e.loaded; moved = true; } if (e.lengthComputable && e.loaded >= e.total) go(); };
+      x.upload.onload = go;
+      x.onload = go;
+      x.onabort = () => { if (stop) done(true); };
+      x.onerror = () => {
+        if (stop || next) return;
+        if (!moved && !bytes) { upErr = "upload progress blocked"; xhrOK = false; return done(false); }
+        upErr = "connection dropped"; setTimeout(send, 300);
+      };
+      x.open("POST", `${BASE}/__up?r=${Math.random()}`);
+      x.setRequestHeader("Content-Type", "text/plain");
+      x.send(new Uint8Array(size));
+    };
+    send();
+  });
+  let xhrOK = true; const xhrs = [];
   const up = async () => {
-    // "no-cors": the reply is opaque, but the request still completes, which is all we need to time it.
+    if (typeof XMLHttpRequest !== "undefined") {
+      upMode = "progress";
+      if (await upXHR()) return;
+    }
+    // Method 2: "no-cors" fetch: the reply is opaque, but the request still completes, which is all we need to time it.
+    upMode = "fetch";
     let size = 256e3, fails = 0;
     while (!stop) {
       const c = new AbortController(); ctrls.push(c);
@@ -297,7 +327,7 @@ async function loadPhase(kind, secs, color, onRate) {
     if (loaded.length < 40) ping().then(v => loaded.push(v)).catch(() => {});
   }
   const endB = bytes, endT = now();
-  stop = true; ctrls.forEach(c => c.abort());
+  stop = true; ctrls.forEach(c => c.abort()); xhrs.forEach(x => { try { x.abort(); } catch {} });
   await Promise.allSettled(workers);
   const mbps = baseT && endB > baseB ? (endB - baseB) * 8 / ((endT - baseT) / 1000) / 1e6 : null;
   return { mbps, loaded: med(loaded) };
@@ -489,7 +519,7 @@ async function run() {
     $("rChips").innerHTML = [["Ping", f1(L.med) + " ms"], ["Jitter", f1(L.jit) + " ms"], ["Loaded", f1(worst) + " ms"], ["Bufferbloat", grade(worst - L.med)]]
       .map(([k, v]) => `<span class="chip"><em>${k}</em> ${esc(v)}</span>`).join("");
     $("rGood").textContent = goodFor(D.mbps, U.mbps || 0, L.med);
-    if (U.mbps == null) $("rErr").textContent = `Upload couldn't complete (${VERSION}: ${upDone} of ${upTried} chunks finished${upErr ? "; error: " + upErr : ""}).`;
+    if (U.mbps == null) $("rErr").textContent = `Upload couldn't complete (${VERSION}, ${upMode}: ${upDone} of ${upTried} chunks sent${upErr ? "; " + upErr : ""}).`;
     $("phase").textContent = `Tested ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} via ${info.colo ? "Cloudflare " + info.colo : "Cloudflare"}`;
     const h = load(); h.unshift({ t: Date.now(), dl: D.mbps, ul: U.mbps, lat: L.med, type: [connType(), vpnState].filter(Boolean).join(" · "), isp: info.isp || "" });
     save(h);
